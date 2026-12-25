@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Crimson eye</title>
+<meta name="claude:search" content="A full-screen living eye for a phone, drawn entirely out of the characters of its own source code. Drag to make it follow your finger, tap to make it flinch, pinch or press Dive to fall through the pupil into another eye, endlessly. Black, bone and crimson, with glitch tearing. Generative art, shader demo, ASCII art, infinite zoom.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#050102">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{color-scheme:dark;--ink:#f1e4cf;--red:#e0343c;--bg:#050102;--claude-color:#f1e4cf;--claude-background:#050102}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);overscroll-behavior:none}
+body{font:500 15px/1.3 ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+header{position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:16px;right:16px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+header *{pointer-events:auto}
+h1,#depth{margin:0;font:inherit;background:var(--bg);padding:4px 8px}
+#hint{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);margin:0;text-align:center;text-wrap:balance;pointer-events:none;transition:opacity .8s}
+#hint span{background:var(--bg);padding:5px 10px;-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:1.9}
+#hint.off{opacity:0}
+nav{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 18px);display:flex;width:min(360px,calc(100% - 32px));background:var(--bg);border:1px solid #6b1a20}
+button{flex:1;min-height:50px;border:0;background:none;color:var(--ink);font:inherit;font-size:16px;cursor:pointer;touch-action:manipulation}
+button+button{border-left:1px solid #6b1a20}
+button[aria-pressed=true]{background:var(--ink);color:#14060a}
+#dive{background:#a3161f}
+button:active{background:var(--red)}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+#dead{position:fixed;inset:0;display:grid;place-items:center;padding:32px;text-align:center}
+#dead[hidden]{display:none}
+@media(prefers-reduced-motion:reduce){#hint{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A crimson eye that follows your finger"></canvas>
+<header><h1 id="depth" aria-live="polite">Crimson eye</h1><claude-share></claude-share></header>
+<p id="hint"><span>Drag and it follows. Pinch to fall in.</span></p>
+<nav aria-label="Eye controls">
+<button id="dive">Dive</button>
+<button id="code" aria-pressed="false">Code</button>
+<button id="sound" aria-pressed="false">Sound</button>
+</nav>
+<p id="dead" hidden>This eye needs WebGL 2, which this browser has turned off.</p>
+
+<script id="src">
+{
+// You are reading the program that draws the eye. Every glyph on screen is one of its own characters.
+
+// PASS ONE. One pixel per character cell: a ray-cast eyeball inside a pair of lids.
+const EYE = `#version 300 es
+precision highp float; precision highp int;
+uniform vec2 res, cell; uniform vec4 gaze; uniform float pulse;
+uniform float unit, zoom, z, k, rp, lid, tall; uniform int level;
+out vec4 color;
+const float R = 1.3, IRIS = .72, TAU = 6.2831853;
+
+float hash(vec2 p){ vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f*f*(3. - 2.*f);
+  return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y);
+}
+float fbm(vec2 p){ float s = 0., a = .5; for(int i = 0; i < 4; i++){ s += a*noise(p); p = mat2(1.6,1.2,-1.2,1.6)*p + 7.3; a *= .5; } return s; }
+float ridge(vec2 p){ return 1. - abs(2.*fbm(p) - .94)*2.; }
+
+void palette(int n, out vec3 bone, out vec3 blood, out vec3 skin){
+  int i = ((n % 6) + 6) % 6;
+  bone = vec3(.93,.85,.70); blood = vec3(.72,.07,.09); skin = vec3(.86,.62,.66);
+  if(i == 1){ bone = vec3(.74,.88,.93); blood = vec3(.10,.20,.80); skin = vec3(.55,.66,.92); }
+  if(i == 2){ bone = vec3(.96,.84,.30); blood = vec3(.42,.12,.02); skin = vec3(.90,.66,.28); }
+  if(i == 3){ bone = vec3(.97,.78,.82); blood = vec3(.50,.05,.55); skin = vec3(.80,.52,.86); }
+  if(i == 4){ bone = vec3(.74,.93,.82); blood = vec3(.00,.42,.38); skin = vec3(.46,.80,.72); }
+  if(i == 5){ bone = vec3(1.,.66,.34); blood = vec3(.55,.02,.14); skin = vec3(.96,.48,.36); }
+}
+
+// Tongues of pigment: tapered strokes, each with its own length, width and bend.
+float tongues(float a, float t, float n, float seed){
+  float m = 0.;
+  for(int s = -1; s <= 1; s++){
+    float i = floor(a/TAU*n) + float(s), id = mod(i, n);
+    float h = hash(vec2(id, seed)), h2 = hash(vec2(seed, id + 9.)), h3 = hash(vec2(id + 40., seed));
+    float len = mix(.30, 1.05, h2*.75 + h3*.35), c = (i + .5 + (h2 - .5)*.7)*TAU/n + sin(t*5. + h*TAU)*.035*h3;
+    float w = TAU/n*mix(.20, .56, h)*pow(clamp(1. - t/len, 0., 1.), .55)*(.8 + .4*sin(t*7. + h*9.));
+    m = max(m, smoothstep(w, w*.6, abs(a - c))*step(t, len)*mix(.8, 1., h3));
+  }
+  return m;
+}
+
+// One complete eye. Returns how much of this point is pupil, and where in the pupil it is.
+vec3 eye(vec2 p, vec2 g, float open, float roundness, float shine, int n, vec2 cellId, out float hole, out vec2 q){
+  vec3 bone, blood, skin; palette(n, bone, blood, skin);
+  float seed = float(n)*17.31;
+  hole = 0.; q = vec2(9.);
+
+  // lids: two arcs in a tilted frame, the upper one falls when it blinks
+  vec2 l = mat2(.985,-.174,.174,.985)*p; float s = l.x/1.3;
+  float arc = max(1. - s*s, 0.);
+  float up = .53*tall*pow(arc, .72)*(1. - .22*s) + g.y*.10, low = .50*tall*pow(arc, .85)*(1. + .16*s) - g.y*.07;
+  float shut = -low*.55; up = mix(shut, up, open); low = mix(-shut, low, open);
+  float d = min(up - l.y, l.y + low);
+  vec3 col = vec3(0.);
+
+  if(d > -.02 && dot(p,p) < R*R){
+    // cast onto the sphere, then rotate into the eye's own frame
+    vec3 v = vec3(p, sqrt(R*R - dot(p,p)))/R, f = vec3(g, sqrt(1. - dot(g,g)));
+    float kk = 1./(1. + f.z);
+    vec3 e = vec3(dot(v, vec3(1. - f.x*f.x*kk, -f.x*f.y*kk, -f.x)), dot(v, vec3(-f.x*f.y*kk, 1. - f.y*f.y*kk, -f.y)), dot(v, f));
+    q = e.xy*R; float r = e.z > 0. ? length(q) : 9.;
+
+    // white of the eye, veined
+    vec2 w = q + .42*vec2(fbm(q*2.4 + seed), fbm(q*2.4 + seed + 31.));
+    float vein = smoothstep(.055, .0, abs(noise(w*vec2(1.7, 4.2) + seed) - .5)) + .7*smoothstep(.07, .0, abs(noise(w*vec2(3.4, 7.) - seed) - .5));
+    col = mix(bone*.90, blood, clamp(vein*mix(.45, 1., smoothstep(IRIS, IRIS + .5, r)), 0., .8));
+
+    // iris: pale stroma with tongues burning out from the pupil
+    vec2 dir = q/max(r, 1e-4); float a = atan(q.y, q.x) + TAU*.5;
+    q += f.xy*.05*smoothstep(IRIS, .3, r);           // the iris sits behind the cornea
+    float pr = length(q), t = clamp((r - rp*.86)/(IRIS - rp*.86), 0., 1.);
+    float m = max(tongues(a, t, 19., seed + 1.), .9*tongues(a, t*1.3, 31., seed + 5.));
+    m = max(m, smoothstep(.53, .61, fbm(dir*4.3 + seed) + .10*(1. - t))*smoothstep(1., .55, t));
+    float fibre = noise(dir*(26. + r*5.) + seed)*.6 + noise(dir*(61. + r*9.) - seed)*.4;
+    vec3 iris = mix(bone, blood*(.45 + 1.05*fibre), clamp(m*(.72 + .6*fibre), 0., 1.));
+    iris *= .74 + .40*fibre; iris *= mix(.5, 1., smoothstep(0., .22, t));
+    col = mix(col, iris, smoothstep(IRIS + .006, IRIS - .006, r));
+    float wob = (noise(dir*5. + seed) - .5)*.022;
+    col *= 1. - .97*smoothstep(.026, .010, abs(r - IRIS + wob));
+
+    // pupil: slightly broken circle, slit, bar or star depending on how deep you are
+    int kind = ((n*5 % 4) + 4) % 4;
+    vec2 u = q; float brk = 1. + .045*cos(a*5. + seed) + .05*(noise(dir*3. + seed) - .5);
+    if(kind == 1) u *= vec2(2.3, .72);
+    if(kind == 2) u *= vec2(.72, 2.0);
+    if(kind == 3) brk *= 1. + .30*cos(a*4.);
+    float pd = mix(length(u)/brk, pr, roundness);
+    hole = smoothstep(rp*1.02, rp*.97, pd)*step(0., e.z);
+    col = mix(col, bone*vec3(.035,.012,.012), hole);
+
+    // window light on the cornea, held still by the room and not by the gaze
+    vec2 hl = p - f.xy*R*.74 - vec2(-.085, .105);
+    col += shine*bone*(1.5*exp(-dot(hl,hl)*260.) + .34*exp(-dot(hl,hl)*60.));
+    vec2 h2 = p - f.xy*R*.9 - vec2(.13, -.15); col += shine*bone*.10*exp(-dot(h2,h2)*420.);
+
+    // roundness, the shadow of the upper lid, wet dark corners
+    col *= mix(.12, 1., smoothstep(0., .20, up - l.y))*mix(.35, 1., smoothstep(0., .10, l.y + low));
+    col *= mix(vec3(1.), mix(blood*.5, vec3(1.), .25), smoothstep(.62, 1.12, abs(s)*1.02));
+    col *= smoothstep(1.0, .80, abs(s));
+    col *= smoothstep(-.004, .018, d);
+    hole *= smoothstep(-.004, .018, d);
+  }
+
+  // skin: a few lit cells scattered over folds, black where the socket falls away
+  float od = max(-d, 0.);
+  float form = fbm(p*vec2(1.5, 1.9) + seed + 3.);
+  float fold = pow(clamp(ridge(vec2(l.x*1.1, od*5.5) + seed), 0., 1.), 3.);
+  float cheek = exp(-pow(length((l - vec2(-.62, -1.02))*vec2(1., 1.45)), 2.)*3.2), brow = exp(-pow(length((l - vec2(.95, .78))*vec2(.9, 1.7)), 2.)*4.);
+  float dens = smoothstep(.50, .80, form + fold*.15 + cheek*.36 + brow*.22)*smoothstep(.09, .34, od);
+  vec2 blk = floor(cellId/vec2(5., 2.)) + seed;            // lit cells clump into short runs, like a bad signal
+  dens *= mix(smoothstep(.45, .62, noise(blk*vec2(.55, .8))), 1., cheek*.75)*(.45 + .55*step(.25, hash(blk)));
+  float pick = hash(cellId + 3.7), lit = step(pick, dens);
+  vec3 sk = mix(blood*.55, skin, smoothstep(.10, .85, dens*(.55 + .7*hash(cellId + 71.))));
+  col += lit*sk*smoothstep(.05, .2, od);
+  col += blood*(.20*smoothstep(.40, .75, form) + .30*pow(fold, 2.)*exp(-od*2.5))*smoothstep(.06, .3, od)*(.3 + .7*pick);
+  return col;
+}
+
+void main(){
+  vec2 id = floor(gl_FragCoord.xy); vec3 sum = vec3(0.);
+  // five samples spread over the cell AND over a 9 ms shutter: real motion blur
+  for(int i = 0; i < 5; i++){
+    float fi = float(i); vec2 j = fract(vec2(.5) + fi*vec2(.7549, .5698));
+    vec2 px = (id + j)*cell - vec2(res.x*.5, ceil(res.y/cell.y)*cell.y - res.y*.5);
+    vec2 p = px/unit*zoom, g = mix(gaze.xy, gaze.zw, (fi + .5)/5.);
+    float dive = smoothstep(0., .32, z), hole, hole2; vec2 q, q2;
+    vec3 c = eye(p, g*(1. - dive), mix(lid, 1., dive), dive, 1. - dive, level, id, hole, q);
+    if(z > .02 && hole > 0.){
+      vec3 inner = eye(q/rp*k, g, lid*smoothstep(.42, .92, z), 0., 1., level + 1, id, hole2, q2);
+      c = mix(c, inner*smoothstep(.12, .8, z), hole);
+    }
+    sum += min(c, 1.4);
+  }
+  sum /= 5.;
+  sum *= 1. + pulse*.10;
+  color = vec4(pow(clamp(sum, 0., 1.), vec3(.86)), 1.);
+}`;
+
+// PASS TWO. Full resolution: set the source code as type, one glyph per cell, and tear it.
+const TYPE = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D scene, atlas, text; uniform vec2 res, cell; uniform ivec2 grid; uniform int length_;
+uniform float tear, time, mode; uniform vec3 cross_;
+out vec4 color;
+float hash(vec2 p){ vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec3 at(ivec2 c){ return texelFetch(scene, ivec2(clamp(c.x, 0, grid.x - 1), grid.y - 1 - clamp(c.y, 0, grid.y - 1)), 0).rgb; }
+void main(){
+  vec2 px = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y);
+  int row = int(px.y/cell.y); float tick = floor(time*20.);
+  float band = floor(float(row)/mix(9., 2., hash(vec2(floor(float(row)/11.), tick))));
+  float h = hash(vec2(band, tick)), on = step(1. - tear*.85, h);
+  float push = on*(hash(vec2(band + 5., tick)) - .5)*tear*46.*(3.2/max(cell.x/res.x*390., 1.));
+  ivec2 c = ivec2(int(floor(px.x/cell.x)) - int(push), row);
+  int split = int(ceil(tear*(1. + 5.*on) - .12));
+  vec3 s = vec3(at(c - ivec2(split, 0)).r, at(c).g, at(c + ivec2(split, 0)).b);
+  if(on > 0.) s = mix(s, (s + at(c - ivec2(2,0)) + at(c - ivec2(4,0)) + at(c - ivec2(6,0)))/4., .6);
+
+  // which character of the program belongs in this cell?
+  int n = (c.y*grid.x + c.x) % length_; n = n < 0 ? n + length_ : n;
+  int ch = int(texelFetch(text, ivec2(n & 255, n >> 8), 0).r*255. + .5) - 32;
+  vec2 f = vec2(fract(px.x/cell.x), fract(px.y/cell.y));
+  vec2 uv = (vec2(ch & 15, ch >> 4) + clamp(f, .02, .98))/vec2(16., 6.);
+  float lod = max(log2(48./cell.y), 0.), sd = textureLod(atlas, uv, lod).r;
+  // brighter cells get a bolder cut of the same letter
+  float lum = max(s.r, max(s.g, s.b)), edge = mix(.56, .34, lum) + mode*.05, aa = clamp(2.2/cell.y, .03, .26);
+  float ink = smoothstep(edge - aa, edge + aa, sd);
+  vec2 suv = vec2(px.x/(float(grid.x)*cell.x), 1. - px.y/(float(grid.y)*cell.y));
+  vec3 glow = textureLod(scene, suv, 2.5).rgb*.10 + textureLod(scene, suv, 4.5).rgb*.13;
+  vec3 col = s*(ink*1.22 + .10*(1. - mode)) + glow*(1. - .5*mode);
+  col += mode*ink*vec3(.30,.045,.06)*(1. - smoothstep(.0, .3, lum));
+  col *= 1. - .10*step(.5, fract(px.y/cell.y*.5));
+  vec2 v = px/res - .5; col *= 1. - .55*dot(v, v);
+  vec2 m = abs(px - cross_.xy); float w = res.x > 1000. ? 1.5 : 1., L = cross_.z;
+  if(L > 0. && ((m.x < w && m.y < L) || (m.y < w && m.x < L))) col = vec3(.95,.92,.88);
+  color = vec4(col, 1.);
+}`;
+
+const $ = id => document.getElementById(id), cv = $('c');
+const gl = cv.getContext('webgl2', {alpha:false, antialias:false, powerPreference:'high-performance'});
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), rand = (a, b) => a + Math.random()*(b - a);
+
+function program(fs){
+  const p = gl.createProgram(), vs = '#version 300 es\nvoid main(){ vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1)*4. - 1.; gl_Position = vec4(p, 0, 1); }';
+  for(const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]){
+    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); gl.attachShader(p, o);
+    if(!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error(gl.getShaderInfoLog(o));
+  }
+  gl.linkProgram(p); const u = {};
+  for(let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++){ const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+  return {p, u};
+}
+function texture(unit, min, mag){
+  const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+  for(const [k, v] of [[gl.TEXTURE_MIN_FILTER, min], [gl.TEXTURE_MAG_FILTER, mag], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  return t;
+}
+
+// Exact Euclidean distance transform, one axis: the lower envelope of parabolas.
+function edt(f, n, off, step, v, zz, tmp){
+  let k = 0; v[0] = 0; zz[0] = -1e20; zz[1] = 1e20;
+  for(let q = 0; q < n; q++) tmp[q] = f[off + q*step];
+  for(let q = 1; q < n; q++){
+    let s;
+    do { const r = v[k]; s = (tmp[q] - tmp[r] + q*q - r*r)/(2*(q - r)); } while(s <= zz[k] && --k > -1);
+    v[++k] = q; zz[k] = s; zz[k + 1] = 1e20;
+  }
+  for(let q = 0, j = 0; q < n; q++){ while(zz[j + 1] < q) j++; f[off + q*step] = (q - v[j])**2 + tmp[v[j]]; }
+}
+// Draw ASCII once, then turn it into a distance field so one alphabet has every weight.
+function alphabet(){
+  const S = 2, W = 28*S, H = 48*S, w = W*16, h = H*6, a = document.createElement('canvas'); a.width = w; a.height = h;
+  const x = a.getContext('2d', {willReadFrequently:true}); x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = `600 ${H*.80}px ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace`;
+  for(let i = 0; i < 95; i++) x.fillText(i ? String.fromCharCode(32 + i) : '\u00b7', (i%16 + .5)*W, ((i >> 4) + .53)*H, W);
+  const d = x.getImageData(0, 0, w, h).data, N = Math.max(w, h) + 1, out = new Uint8Array(w*h/S/S);
+  const inn = new Float64Array(w*h), ext = new Float64Array(w*h), v = new Int32Array(N), z = new Float64Array(N + 1), t = new Float64Array(N);
+  for(let i = 0; i < w*h; i++){ const on = d[i*4 + 3] > 127; inn[i] = on ? 1e9 : 0; ext[i] = on ? 0 : 1e9; }
+  for(const g of [inn, ext]){ for(let i = 0; i < w; i++) edt(g, h, i, w, v, z, t); for(let j = 0; j < h; j++) edt(g, w, j*w, 1, v, z, t); }
+  for(let j = 0; j < h/S; j++) for(let i = 0; i < w/S; i++){ const o = j*S*w + i*S; out[j*w/S + i] = clamp(128 + (Math.sqrt(inn[o]) - Math.sqrt(ext[o]))*127/(8*S), 0, 255); }
+  return {out, w:w/S, h:h/S};
+}
+
+let A, B, scene, fbo, len = 1;
+function setup(){
+  A = program(EYE); B = program(TYPE); gl.bindVertexArray(gl.createVertexArray());
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  scene = texture(0, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR); fbo = gl.createFramebuffer(); grid = [0, 0];
+  const g = alphabet(); texture(1, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, g.w, g.h, 0, gl.RED, gl.UNSIGNED_BYTE, g.out); gl.generateMipmap(gl.TEXTURE_2D);
+  // the program reads itself
+  const me = $('src').textContent.replace(/[^\x20-\x7e]+/g, ' ').replace(/ +/g, ' ').trim() + ' '; len = me.length;
+  const rows = Math.ceil(len/256), bytes = new Uint8Array(rows*256); for(let i = 0; i < len; i++) bytes[i] = me.charCodeAt(i);
+  texture(2, gl.NEAREST, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, rows, 0, gl.RED, gl.UNSIGNED_BYTE, bytes);
+}
+
+// A closed-form underdamped spring: overshoots about 1.5%, identical at 60 or 120 Hz.
+class Spring {
+  constructor(x, rate, damp){ this.x = this.to = x; this.v = 0; this.a = rate*damp; this.w = rate*Math.sqrt(1 - damp*damp); }
+  step(dt){
+    const d = this.x - this.to, e = Math.exp(-this.a*dt), c = Math.cos(this.w*dt), s = Math.sin(this.w*dt), b = (this.v + this.a*d)/this.w;
+    this.x = this.to + e*(d*c + b*s); this.v = e*(this.v*c - (this.a*b + this.w*d)*s); return this.x;
+  }
+}
+const gx = new Spring(0, 21, .8), gy = new Spring(0, 21, .8), pupil = new Spring(.27, 6, .7), glyph = new Spring(0, 7, .92), depth = new Spring(0, 2.6, .99);
+let grid = [0, 0], dpr = 1, lid = 0, blinkAt = 3, blinkT = 9, tear = 0, nextLook = 1.2, nextTear = 5, now = 0, last = 0, slow = 0, quality = 1, shown = 0;
+let touched = -9, cross = null, K = 2, unit = 200, beat = 0, beatT = 0;
+const fingers = new Map(); let pinch = null, down = null, lastTap = -9;
+
+function resize(){
+  dpr = Math.min(devicePixelRatio || 1, 3)*quality;
+  cv.width = Math.max(1, Math.round(innerWidth*dpr)); cv.height = Math.max(1, Math.round(innerHeight*dpr));
+}
+
+// --- touch: one finger is something to stare at, two are a way in ---
+const place = e => ({x:e.clientX, y:e.clientY});
+function look(p){
+  cross = p; touched = now;
+  let x = (p.x - innerWidth/2)*dpr/unit/1.3, y = -(p.y - innerHeight/2)*dpr/unit/1.3;
+  const m = Math.hypot(x/.60, y/.36); if(m > 1){ x /= m; y /= m; }
+  gx.to = x; gy.to = y;
+}
+const spread = () => { const [a, b] = [...fingers.values()]; return Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)); };
+const settle = () => { depth.to = Math.round(clamp(depth.x + depth.v*.2, depth.x - 1, depth.x + 1)); };
+cv.addEventListener('pointerdown', e => {
+  try { cv.setPointerCapture(e.pointerId); } catch {}
+  fingers.set(e.pointerId, place(e)); $('hint').className = 'off';
+  if(fingers.size === 2){ pinch = {s:spread(), d:depth.x, t:performance.now()}; down = null; cross = null; }
+  else if(fingers.size === 1){ down = {...place(e), t:now}; look(place(e)); }
+});
+cv.addEventListener('pointermove', e => {
+  if(fingers.has(e.pointerId)) fingers.set(e.pointerId, place(e));
+  if(pinch && fingers.size >= 2){
+    const d = pinch.d + Math.log(spread()/pinch.s)/Math.log(K/pupil.x)*1.25, t = performance.now(), h = Math.max(.004, (t - pinch.t)/1000);
+    depth.v = depth.v*.7 + (d - depth.x)/h*.3; depth.x = depth.to = d; pinch = {s:spread(), d, t};
+  } else if(!pinch && (fingers.size || e.pointerType === 'mouse')) look(place(e));
+});
+function lift(e){
+  if(!fingers.delete(e.pointerId)) return;
+  if(pinch){ if(fingers.size < 2){ pinch = null; settle(); } return; }
+  if(down && now - down.t < .25 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 10 && e.type === 'pointerup'){
+    if(now - lastTap < .35){ dive(); lastTap = -9; } else { lastTap = now; flinch(); }
+  }
+  down = null; if(e.pointerType !== 'mouse') cross = null;
+}
+for(const t of ['pointerup', 'pointercancel']) cv.addEventListener(t, lift);
+cv.addEventListener('pointerleave', e => { if(e.pointerType === 'mouse') cross = null; });
+let wheel; cv.addEventListener('wheel', e => {
+  e.preventDefault(); depth.x += clamp(-e.deltaY, -80, 80)*.0011; depth.to = depth.x; depth.v = 0; $('hint').className = 'off';
+  clearTimeout(wheel); wheel = setTimeout(settle, 180);
+}, {passive:false});
+for(const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => e.preventDefault());
+
+function flinch(){ blinkT = 0; pupil.v = -1.3; if(!calm.matches) tear = Math.max(tear, .75); thump(.9, 90); }
+function dive(){ depth.to = Math.round(depth.to) + 1; $('hint').className = 'off'; }
+$('dive').onclick = dive;
+$('code').onclick = () => { glyph.to = glyph.to ? 0 : 1; $('code').setAttribute('aria-pressed', !!glyph.to); $('hint').className = 'off'; };
+
+// --- sound: a low drone that opens up as you fall, and the pulse that swells the pupil ---
+let ac, out, tone, hiss;
+$('sound').onclick = async () => {
+  const on = $('sound').getAttribute('aria-pressed') !== 'true';
+  try {
+    if(!ac){
+      if(navigator.audioSession) navigator.audioSession.type = 'playback';
+      ac = new (window.AudioContext || window.webkitAudioContext)(); out = ac.createGain(); out.gain.value = 0; out.connect(ac.destination);
+      tone = ac.createBiquadFilter(); tone.type = 'lowpass'; tone.frequency.value = 160; tone.Q.value = 7; tone.connect(out);
+      for(const [f, g] of [[55, .20], [55.4, .20], [82.6, .09], [110.7, .06]]){ const o = ac.createOscillator(), a = ac.createGain(); o.type = 'sawtooth'; o.frequency.value = f; a.gain.value = g; o.connect(a).connect(tone); o.start(); }
+      const b = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), d = b.getChannelData(0); for(let i = 0, h = 0; i < d.length; i++){ if(i%23 === 0) h = rand(-1, 1); d[i] = h; }
+      const n = ac.createBufferSource(); n.buffer = b; n.loop = true; hiss = ac.createGain(); hiss.gain.value = 0; n.connect(hiss).connect(out); n.start();
+    }
+    await ac.resume(); out.gain.setTargetAtTime(on ? .8 : 0, ac.currentTime, .15); $('sound').setAttribute('aria-pressed', on);
+  } catch { $('sound').textContent = 'No sound'; $('sound').disabled = true; }
+};
+function thump(g, f){
+  if(!ac || ac.state !== 'running') return;
+  const o = ac.createOscillator(), a = ac.createGain(), t = ac.currentTime; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(34, t + .14);
+  a.gain.setValueAtTime(g, t); a.gain.exponentialRampToValueAtTime(.001, t + .28); o.connect(a).connect(out); o.start(t); o.stop(t + .3);
+}
+
+// --- when nobody touches it, it looks around the way eyes do: jump, hold, jump ---
+function wander(){
+  if(now < nextLook || now - touched < 2.2 || fingers.size) return;
+  if(Math.random() < .35){ gx.to = rand(-.05, .05); gy.to = rand(-.03, .03); }
+  else if(Math.random() < .45){ gx.to += rand(-.06, .06); gy.to += rand(-.04, .04); }
+  else { gx.to = rand(-.42, .42); gy.to = rand(-.2, .22); }
+  gx.to = clamp(gx.to, -.5, .5); gy.to = clamp(gy.to, -.3, .3);
+  nextLook = now + Math.exp(rand(-.6, 1.05))*(calm.matches ? 3 : 1);
+}
+
+function frame(ms){
+  requestAnimationFrame(frame);
+  if(gl.isContextLost()) return;
+  const raw = (ms - last)/1000, dt = clamp(raw, .001, .05); last = ms; now += dt;
+  slow = slow*.96 + (raw < .2 ? raw : .016)*.04;                 // too slow for this phone? render fewer pixels
+  if(slow > .045 && quality > .6 && now > 2){ quality *= .82; slow = .016; resize(); }
+
+  const W = cv.width, H = cv.height, portrait = clamp((H/W - .8)/.9, 0, 1), tall = 1 + .42*portrait;
+  unit = Math.min(W/2/(.86 + .3*(1 - portrait)), H/2/.92);
+  K = 1.08*Math.hypot(W, H)/2/unit;
+
+  wander(); gx.step(dt); gy.step(dt);
+  if(!pinch) depth.step(dt);
+  const speed = Math.hypot(gx.v, gy.v), rush = Math.abs(depth.v);
+  beatT += dt; if(beatT > 1.05 - Math.min(rush, 1)*.4){ beatT = 0; beat = 1; thump(.55, 62); } beat *= Math.exp(-dt*5);
+  pupil.to = .262 + (now - touched < 1 ? .022 : 0) - Math.min(speed*.012, .03); pupil.step(dt);
+  const rp = clamp(pupil.x + beat*.006, .17, .34);
+
+  // blinking
+  if(now > blinkAt && !cross){ blinkT = 0; blinkAt = now + rand(2.5, 7); }
+  blinkT += dt; const shut = blinkT < .08 ? blinkT/.08 : blinkT < .12 ? 1 : clamp(1 - (blinkT - .12)/.2, 0, 1);
+  lid = Math.min(1, lid + dt*1.8); const open = (1 - (1 - lid)**3)*(1 - shut*shut*(3 - 2*shut));
+
+  // tearing: fast eyes rip the picture, and now and then it slips by itself
+  if(now > nextTear){ nextTear = now + rand(4, 9); tear = Math.max(tear, rand(.25, .6)); }
+  tear = Math.max(tear*Math.exp(-dt*5.5), clamp((speed - 2.4)*.16, 0, .85), clamp((rush - .75)*.32, 0, .4)); if(calm.matches) tear = 0;
+  if(ac && hiss){ hiss.gain.setTargetAtTime(tear > .12 ? tear*.10 : 0, ac.currentTime, .02); tone.frequency.setTargetAtTime(150 + rush*700 + speed*40, ac.currentTime, .08); }
+
+  const level = Math.floor(depth.x + 1e-4), z = clamp(depth.x - level, 0, 1), here = Math.round(depth.x);
+  if(here !== shown){ shown = here; $('depth').textContent = here ? `Depth ${here}` : 'Crimson eye'; }
+
+  // the grid: small enough to be a picture, or large enough to read
+  glyph.step(dt); const g = clamp(glyph.x, 0, 1.1), cw = Math.max(3.1*dpr, 6)*(1 - g) + Math.max(7.6*dpr, 9)*g, ch = cw*1.72;
+  const cols = Math.ceil(W/cw), rows = Math.ceil(H/ch);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, scene); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  if(cols !== grid[0] || rows !== grid[1]){
+    grid = [cols, rows]; gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, scene, 0);
+  }
+  let u = A.u; gl.useProgram(A.p); gl.viewport(0, 0, cols, rows);
+  gl.uniform2f(u.res, W, H); gl.uniform2f(u.cell, cw, ch); gl.uniform4f(u.gaze, gx.x - gx.v*.009, gy.x - gy.v*.009, gx.x, gy.x);  // a 9 ms shutter
+  gl.uniform1f(u.pulse, beat);
+  gl.uniform1f(u.unit, unit); gl.uniform1f(u.zoom, (rp/K)**z); gl.uniform1f(u.z, z); gl.uniform1f(u.k, K); gl.uniform1f(u.rp, rp);
+  gl.uniform1f(u.lid, open); gl.uniform1f(u.tall, tall); gl.uniform1i(u.level, level);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.generateMipmap(gl.TEXTURE_2D);
+  u = B.u; gl.useProgram(B.p); gl.viewport(0, 0, W, H);
+  gl.uniform1i(u.scene, 0); gl.uniform1i(u.atlas, 1); gl.uniform1i(u.text, 2); gl.uniform2f(u.res, W, H); gl.uniform2f(u.cell, cw, ch);
+  gl.uniform2i(u.grid, cols, rows); gl.uniform1i(u.length_, len); gl.uniform1f(u.tear, tear); gl.uniform1f(u.time, now%1000); gl.uniform1f(u.mode, clamp(g, 0, 1));
+  gl.uniform3f(u.cross_, cross ? cross.x*dpr : 0, cross ? cross.y*dpr : 0, cross ? 9*dpr : 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+if(!gl) $('dead').hidden = false;
+else {
+  addEventListener('resize', resize); resize(); setup();
+  cv.addEventListener('webglcontextlost', e => e.preventDefault());
+  cv.addEventListener('webglcontextrestored', setup);
+  requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+}
+}
+</script>
+</body>
+</html>

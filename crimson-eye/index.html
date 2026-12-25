@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Crimson eye</title>
-<meta name="claude:search" content="A full-screen living eye for a phone, drawn entirely out of the characters of its own source code. Drag to make it follow your finger, tap to make it flinch, pinch or press Dive to fall through the pupil into another eye, endlessly. Black, bone and crimson, with glitch tearing. Generative art, shader demo, ASCII art, infinite zoom.">
+<meta name="claude:search" content="A full-screen living eye drawn out of the characters of its own source code, surrounded by seven small programs that all run at once: Game of Life, sorting, A-star path finding, a neural net that learns your finger, a spinning ASCII donut, a live code trace and a process list. Tap one to open and play with it, drag to lead the eye, pinch to fall through the pupil endlessly. Black, bone and crimson terminal look. Generative art, shader demo, ASCII art.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="theme-color" content="#050102">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -34,8 +34,8 @@ button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 <body>
 <canvas id="c" aria-label="A crimson eye that follows your finger"></canvas>
 <header><h1 id="depth" aria-live="polite">Crimson eye</h1><claude-share></claude-share></header>
-<p id="hint"><span>Drag and it follows. Pinch to fall in.</span></p>
-<nav aria-label="Eye controls">
+<p id="hint"><span>Tap a program to open it. Pinch the eye to fall in.</span></p>
+<nav id="nav" aria-label="Eye controls">
 <button id="dive">Dive</button>
 <button id="code" aria-pressed="false">Code</button>
 <button id="sound" aria-pressed="false">Sound</button>
@@ -49,7 +49,7 @@ button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 // PASS ONE. One pixel per character cell: a ray-cast eyeball inside a pair of lids.
 const EYE = `#version 300 es
 precision highp float; precision highp int;
-uniform vec2 res, cell; uniform vec4 gaze; uniform float pulse;
+uniform vec2 res, cell, shift; uniform vec4 gaze; uniform float pulse;
 uniform float unit, zoom, z, k, rp, lid, tall; uniform int level;
 out vec4 color;
 const float R = 1.3, IRIS = .72, TAU = 6.2831853;
@@ -167,7 +167,7 @@ void main(){
   // five samples spread over the cell AND over a 9 ms shutter: real motion blur
   for(int i = 0; i < 5; i++){
     float fi = float(i); vec2 j = fract(vec2(.5) + fi*vec2(.7549, .5698));
-    vec2 px = (id + j)*cell - vec2(res.x*.5, ceil(res.y/cell.y)*cell.y - res.y*.5);
+    vec2 px = (id + j)*cell - vec2(res.x*.5, ceil(res.y/cell.y)*cell.y - res.y*.5) - shift;
     vec2 p = px/unit*zoom, g = mix(gaze.xy, gaze.zw, (fi + .5)/5.);
     float dive = smoothstep(0., .32, z), hole, hole2; vec2 q, q2;
     vec3 c = eye(p, g*(1. - dive), mix(lid, 1., dive), dive, 1. - dive, level, id, hole, q);
@@ -186,7 +186,8 @@ void main(){
 const TYPE = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D scene, atlas, text; uniform vec2 res, cell; uniform ivec2 grid; uniform int length_;
-uniform float tear, time, mode; uniform vec3 cross_;
+uniform float tear, time, mode, veil; uniform vec3 cross_;
+uniform sampler2D term; uniform vec2 tcell; uniform ivec2 tgrid; uniform vec3 dye[4];
 out vec4 color;
 float hash(vec2 p){ vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec3 at(ivec2 c){ return texelFetch(scene, ivec2(clamp(c.x, 0, grid.x - 1), grid.y - 1 - clamp(c.y, 0, grid.y - 1)), 0).rgb; }
@@ -214,6 +215,20 @@ void main(){
   vec3 glow = textureLod(scene, suv, 2.5).rgb*.10 + textureLod(scene, suv, 4.5).rgb*.13;
   vec3 col = s*(ink*1.22 + .10*(1. - mode)) + glow*(1. - .5*mode);
   col += mode*ink*vec3(.30,.045,.06)*(1. - smoothstep(.0, .3, lum));
+
+  // the programs around the eye write into their own, larger grid: letters, bars, or 2x4 dots per cell
+  vec2 tp = px - vec2(push*cell.x, 0.); ivec2 t = ivec2(floor(tp/tcell));
+  if(t.x >= 0 && t.x < tgrid.x && t.y < tgrid.y && hash(vec2(t) + .5) < veil){
+    vec4 o = texelFetch(term, t, 0); int c2 = int(o.r*255. + .5), fl = int(o.b*255. + .5); vec2 g = fract(tp/tcell); float k = 0.;
+    if((fl & 64) != 0){ ivec2 b = ivec2(g*vec2(2., 4.)); vec2 e = abs(fract(g*vec2(2., 4.)) - .5); k = float((c2 >> (b.y*2 + b.x)) & 1)*step(max(e.x, e.y), .39); }
+    else if((fl & 32) != 0) k = step(1. - float(c2)/8., g.y)*step(.1, g.x)*step(g.x, .95);
+    else if(c2 > 32){
+      vec2 tuv = (vec2((c2 - 32) & 15, (c2 - 32) >> 4) + clamp(g, .02, .98))/vec2(16., 6.);
+      float ta = clamp(2.2/tcell.y, .03, .26); k = smoothstep(.47 - ta, .47 + ta, textureLod(atlas, tuv, max(log2(48./tcell.y), 0.)).r);
+    }
+    if((fl & 16) != 0) k = 1. - k;
+    col = col*(1. - o.a) + dye[fl & 3]*k*o.g*o.a;
+  }
   col *= 1. - .10*step(.5, fract(px.y/cell.y*.5));
   vec2 v = px/res - .5; col *= 1. - .55*dot(v, v);
   vec2 m = abs(px - cross_.xy); float w = res.x > 1000. ? 1.5 : 1., L = cross_.z;
@@ -267,17 +282,19 @@ function alphabet(){
   return {out, w:w/S, h:h/S};
 }
 
-let A, B, scene, fbo, len = 1;
+let A, B, scene, fbo, termTex, termSize = 0, len = 1;
+const log = [];
 function setup(){
-  A = program(EYE); B = program(TYPE); gl.bindVertexArray(gl.createVertexArray());
+  const t0 = performance.now(); A = program(EYE); B = program(TYPE); log.push(`shaders compiled, ${(performance.now() - t0).toFixed(0)} ms`); gl.bindVertexArray(gl.createVertexArray());
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   scene = texture(0, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR); fbo = gl.createFramebuffer(); grid = [0, 0];
-  const g = alphabet(); texture(1, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
+  const t1 = performance.now(), g = alphabet(); log.push(`95 letters to distance fields, ${(performance.now() - t1).toFixed(0)} ms`);
+  texture(1, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, g.w, g.h, 0, gl.RED, gl.UNSIGNED_BYTE, g.out); gl.generateMipmap(gl.TEXTURE_2D);
   // the program reads itself
   const me = $('src').textContent.replace(/[^\x20-\x7e]+/g, ' ').replace(/ +/g, ' ').trim() + ' '; len = me.length;
   const rows = Math.ceil(len/256), bytes = new Uint8Array(rows*256); for(let i = 0; i < len; i++) bytes[i] = me.charCodeAt(i);
-  texture(2, gl.NEAREST, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, rows, 0, gl.RED, gl.UNSIGNED_BYTE, bytes);
+  log.push(`read itself, ${len} characters`); termTex = texture(3, gl.NEAREST, gl.NEAREST); termSize = 0; texture(2, gl.NEAREST, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, rows, 0, gl.RED, gl.UNSIGNED_BYTE, bytes);
 }
 
 // A closed-form underdamped spring: overshoots about 1.5%, identical at 60 or 120 Hz.
@@ -296,36 +313,78 @@ const fingers = new Map(); let pinch = null, down = null, lastTap = -9;
 function resize(){
   dpr = Math.min(devicePixelRatio || 1, 3)*quality;
   cv.width = Math.max(1, Math.round(innerWidth*dpr)); cv.height = Math.max(1, Math.round(innerHeight*dpr));
+  layout();
 }
+
+// --- where everything sits: the eye takes the middle, the programs fill what is left ---
+let term = new Uint8Array(4), tw = 7, th = 12, tcols = 1, trows = 1, home = {x:0, y:0, u:1}, away = {x:0, y:0, u:1}, focus = null, placed = false;
+const ex = new Spring(0, 9, .9), ey = new Spring(0, 9, .9), eu = new Spring(100, 9, .9);
+function layout(){
+  const W = innerWidth, H = innerHeight, tall = H > W*1.05, P = programs;
+  tcols = tall ? Math.max(46, Math.round(W/7.3)) : Math.floor(W/7.2); tw = W/tcols; th = tw*1.72; trows = Math.ceil(H/th); term = new Uint8Array(tcols*trows*4);
+  const top = Math.ceil(($('depth').getBoundingClientRect().bottom + 5)/th), bot = Math.floor(($('nav').getBoundingClientRect().top - 8)/th), R = bot - top;
+  const box = (p, x, y, w, h) => { p.home = {x, y, w, h}; };
+  if(tall){
+    const E = Math.min(Math.round(2*.74*W/1.72/th), Math.round(R*.46)), left = R - E, a = Math.round(left*.25), b = Math.floor(left*.26), d = Math.floor((left - a - b)/2), hw = (tcols - 3) >> 1, x2 = tcols - 1 - hw;
+    box(P.trace, 1, top, tcols - 2, a); box(P.donut, 1, top + a, hw, b); box(P.jobs, x2, top + a, hw, b);
+    const y = top + a + b + E, d2 = left - a - b - d;
+    box(P.life, 1, y, hw, d); box(P.sort, x2, y, hw, d); box(P.path, 1, y + d, hw, d2); box(P.net, x2, y + d, hw, d2);
+    home = {x:W/2, y:(top + a + b + E/2)*th, u:E*th/2/.74};
+    const s = Math.round(R*.27); away = {x:W/2, y:(top + s/2)*th, u:Math.min(W/2/1.2, s*th/2/.80)};
+    for(const p of list) p.open = {x:1, y:top + s, w:tcols - 2, h:R - s};
+  } else {
+    const cw = Math.max(18, Math.min(44, Math.floor(tcols*.25), Math.floor((W - 380)/2/tw))), x2 = tcols - 1 - cw, n = trows - 1 - top;
+    const stack = (ps, x) => ps.forEach((p, i) => { const y0 = Math.floor(n*i/ps.length), y1 = Math.floor(n*(i + 1)/ps.length); box(p, x, top + y0, cw, y1 - y0); });
+    stack([P.trace, P.donut, P.life], 1); stack([P.jobs, P.sort, P.path, P.net], x2);
+    home = {x:W/2, y:bot*th*.52, u:Math.min((tcols - 2*cw - 4)*tw/2/1.24, bot*th/2/.80)};
+    const fx = Math.floor(tcols*.40); away = {x:fx*tw/2, y:bot*th*.5, u:Math.min(fx*tw/2/1.24, H/2/.92)};
+    for(const p of list) p.open = {x:fx, y:1, w:tcols - fx - 1, h:bot - 2};
+  }
+  if(!placed || !focus) for(const p of list) p.at = {...p.home}; else for(const p of list) p.at = {...(p === focus ? p.open : p.home)};
+  const e = focus ? away : home; ex.x = ex.to = e.x; ey.x = ey.to = e.y; eu.x = eu.to = e.u; placed = true;
+}
+const HINTS = {life:'Draw to add living cells.', sort:'Touch a bar to pull it out of place.', path:'Draw walls. It finds another way.', net:'It is learning where you go next. Drag around.', donut:'Drag to spin it.', trace:'Drag to scroll the running code.', jobs:'Real work done by each program.'};
+let hintT;
+function setFocus(p){
+  focus = p; const e = p ? away : home; ex.to = e.x; ey.to = e.y; eu.to = e.u; tear = calm.matches ? 0 : Math.max(tear, .55);
+  $('dive').textContent = p ? 'Back' : 'Dive'; $('hint').className = p ? '' : 'off'; title();
+  if(p){ $('hint').firstChild.textContent = HINTS[p.name]; clearTimeout(hintT); hintT = setTimeout(() => $('hint').className = 'off', 2600); if(glyph.to) $('code').click(); }
+}
+function title(){ $('depth').textContent = focus ? focus.name + '.js' : shown ? `Depth ${shown}` : 'Crimson eye'; }
+const hit = p => { const x = p.x/tw, y = p.y/th; return (focus ? [focus] : list).find(q => x >= q.at.x && x < q.at.x + q.at.w && y >= q.at.y && y < q.at.y + q.at.h); };
 
 // --- touch: one finger is something to stare at, two are a way in ---
 const place = e => ({x:e.clientX, y:e.clientY});
-function look(p){
-  cross = p; touched = now;
-  let x = (p.x - innerWidth/2)*dpr/unit/1.3, y = -(p.y - innerHeight/2)*dpr/unit/1.3;
-  const m = Math.hypot(x/.60, y/.36); if(m > 1){ x /= m; y /= m; }
-  gx.to = x; gy.to = y;
+let aim = {x:0, y:0};
+function toward(p){
+  let x = (p.x - ex.x)*dpr/unit/1.3, y = -(p.y - ey.x)*dpr/unit/1.3;
+  const m = Math.hypot(x/.60, y/.36); if(m > 1){ x /= m; y /= m; } return {x, y};
 }
+function look(p){ cross = p; touched = now; aim = toward(p); gx.to = aim.x; gy.to = aim.y; }
+function poke(p, q){ if(q && q.touch) q.touch(p.x/tw - q.at.x, p.y/th - q.at.y - 1, (p.x - (grab.x ?? p.x))/tw, (p.y - (grab.y ?? p.y))/th); grab = {...grab, x:p.x, y:p.y}; }
+let grab = {};
 const spread = () => { const [a, b] = [...fingers.values()]; return Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)); };
 const settle = () => { depth.to = Math.round(clamp(depth.x + depth.v*.2, depth.x - 1, depth.x + 1)); };
 cv.addEventListener('pointerdown', e => {
   try { cv.setPointerCapture(e.pointerId); } catch {}
   fingers.set(e.pointerId, place(e)); $('hint').className = 'off';
-  if(fingers.size === 2){ pinch = {s:spread(), d:depth.x, t:performance.now()}; down = null; cross = null; }
-  else if(fingers.size === 1){ down = {...place(e), t:now}; look(place(e)); }
+  if(fingers.size === 2){ if(focus) setFocus(null); pinch = {s:spread(), d:depth.x, t:performance.now()}; down = null; cross = null; }
+  else if(fingers.size === 1){ const p = place(e), q = hit(p); down = {...p, t:now, q}; look(p); grab = {q:focus && q === focus ? q : null}; if(grab.q) poke(p, q); }
 });
 cv.addEventListener('pointermove', e => {
   if(fingers.has(e.pointerId)) fingers.set(e.pointerId, place(e));
   if(pinch && fingers.size >= 2){
     const d = pinch.d + Math.log(spread()/pinch.s)/Math.log(K/pupil.x)*1.25, t = performance.now(), h = Math.max(.004, (t - pinch.t)/1000);
     depth.v = depth.v*.7 + (d - depth.x)/h*.3; depth.x = depth.to = d; pinch = {s:spread(), d, t};
-  } else if(!pinch && (fingers.size || e.pointerType === 'mouse')) look(place(e));
+  } else if(!pinch && (fingers.size || e.pointerType === 'mouse')) { look(place(e)); if(fingers.size && grab.q && grab.q === focus) poke(place(e), focus); }
 });
 function lift(e){
   if(!fingers.delete(e.pointerId)) return;
   if(pinch){ if(fingers.size < 2){ pinch = null; settle(); } return; }
   if(down && now - down.t < .25 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 10 && e.type === 'pointerup'){
-    if(now - lastTap < .35){ dive(); lastTap = -9; } else { lastTap = now; flinch(); }
+    if(focus){ if(!down.q) setFocus(null); }
+    else if(down.q) setFocus(down.q);
+    else if(now - lastTap < .35){ dive(); lastTap = -9; } else { lastTap = now; flinch(); }
   }
   down = null; if(e.pointerType !== 'mouse') cross = null;
 }
@@ -338,12 +397,13 @@ let wheel; cv.addEventListener('wheel', e => {
 for(const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => e.preventDefault());
 
 function flinch(){ blinkT = 0; pupil.v = -1.3; if(!calm.matches) tear = Math.max(tear, .75); thump(.9, 90); }
-function dive(){ depth.to = Math.round(depth.to) + 1; $('hint').className = 'off'; }
-$('dive').onclick = dive;
-$('code').onclick = () => { glyph.to = glyph.to ? 0 : 1; $('code').setAttribute('aria-pressed', !!glyph.to); $('hint').className = 'off'; };
+function dive(){ if(focus) setFocus(null); depth.to = Math.round(depth.to) + 1; $('hint').className = 'off'; }
+$('dive').onclick = () => focus ? setFocus(null) : dive();
+addEventListener('keydown', e => { const n = +e.key; if(n > 0 && n <= list.length) setFocus(list[n - 1]); else if(e.key === 'Escape' && focus) setFocus(null); });
+$('code').onclick = () => { if(focus && !glyph.to) setFocus(null); glyph.to = glyph.to ? 0 : 1; $('code').setAttribute('aria-pressed', !!glyph.to); $('hint').className = 'off'; };
 
 // --- sound: a low drone that opens up as you fall, and the pulse that swells the pupil ---
-let ac, out, tone, hiss;
+let ac, out, tone, hiss, beep, beepG;
 $('sound').onclick = async () => {
   const on = $('sound').getAttribute('aria-pressed') !== 'true';
   try {
@@ -354,6 +414,7 @@ $('sound').onclick = async () => {
       for(const [f, g] of [[55, .20], [55.4, .20], [82.6, .09], [110.7, .06]]){ const o = ac.createOscillator(), a = ac.createGain(); o.type = 'sawtooth'; o.frequency.value = f; a.gain.value = g; o.connect(a).connect(tone); o.start(); }
       const b = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), d = b.getChannelData(0); for(let i = 0, h = 0; i < d.length; i++){ if(i%23 === 0) h = rand(-1, 1); d[i] = h; }
       const n = ac.createBufferSource(); n.buffer = b; n.loop = true; hiss = ac.createGain(); hiss.gain.value = 0; n.connect(hiss).connect(out); n.start();
+      beep = ac.createOscillator(); beep.type = 'square'; beepG = ac.createGain(); beepG.gain.value = 0; beep.connect(beepG).connect(out); beep.start();
     }
     await ac.resume(); out.gain.setTargetAtTime(on ? .8 : 0, ac.currentTime, .15); $('sound').setAttribute('aria-pressed', on);
   } catch { $('sound').textContent = 'No sound'; $('sound').disabled = true; }
@@ -367,11 +428,232 @@ function thump(g, f){
 // --- when nobody touches it, it looks around the way eyes do: jump, hold, jump ---
 function wander(){
   if(now < nextLook || now - touched < 2.2 || fingers.size) return;
-  if(Math.random() < .35){ gx.to = rand(-.05, .05); gy.to = rand(-.03, .03); }
+  if(Math.random() < .22){ gx.to = rand(-.05, .05); gy.to = rand(-.03, .03); }
   else if(Math.random() < .45){ gx.to += rand(-.06, .06); gy.to += rand(-.04, .04); }
-  else { gx.to = rand(-.42, .42); gy.to = rand(-.2, .22); }
+  else { const p = focus || list[Math.random()*list.length | 0], q = p.at, a = toward({x:(q.x + rand(.2, .8)*q.w)*tw, y:(q.y + rand(.2, .8)*q.h)*th}); gx.to = a.x; gy.to = a.y; }
   gx.to = clamp(gx.to, -.5, .5); gy.to = clamp(gy.to, -.3, .3);
   nextLook = now + Math.exp(rand(-.6, 1.05))*(calm.matches ? 3 : 1);
+}
+
+// --- the programs. Each one is really running; nothing here is a recording ---
+const T = {skin:0, blood:1, bone:2, white:3, inv:16, bar:32, dots:64};
+const DYE = [[[.72,.50,.54],[1,.17,.20],[.96,.88,.74]], [[.46,.57,.84],[.28,.42,1],[.80,.92,.97]], [[.78,.58,.26],[.88,.36,.08],[.98,.88,.40]], [[.70,.46,.76],[.82,.22,.88],[.98,.82,.86]], [[.40,.70,.62],[.05,.72,.62],[.80,.95,.86]], [[.84,.44,.34],[1,.16,.34],[1,.72,.42]]];
+const kilo = n => n < 1e3 ? n.toFixed(0) : n < 1e6 ? (n/1e3).toFixed(n < 1e4 ? 1 : 0) + 'k' : (n/1e6).toFixed(1) + 'M';
+class Program {
+  constructor(name){ this.name = name; this.ops = 0; this.rate = 0; this.a = 0; this.at = this.home = this.open = {x:0, y:0, w:1, h:1}; this.stat = ''; this.acc = 0; }
+  get w(){ return Math.max(1, Math.round(this.at.w)); } get h(){ return Math.max(1, Math.round(this.at.h) - 1); }   // one row goes to the title
+  put(x, y, c, b = 1, t = 0){
+    if(x < 0 || x >= this.w || y < -1 || y >= this.h) return;
+    const X = Math.round(this.at.x) + x, Y = Math.round(this.at.y) + 1 + y; if(X < 0 || Y < 0 || X >= tcols || Y >= trows) return;
+    const i = (Y*tcols + X)*4; term[i] = c; term[i + 1] = clamp(b, 0, 1)*255; term[i + 2] = t; term[i + 3] = this.a*255;
+  }
+  say(x, y, str, b, t){ for(let i = 0; i < str.length; i++) this.put(x + i, y, str.charCodeAt(i) & 127, b, t); }
+  frame(){
+    for(let y = 0; y < this.h; y++) for(let x = 0; x < this.w; x++) this.put(x, y, 32, 0, 0);
+    const n = this.name + '.js', w = this.w; for(let x = 0; x < w; x++) this.put(x, -1, 45, .35, T.blood);
+    this.say(0, -1, n + ' ', 1, T.bone); const st = this.stat.slice(0, Math.max(0, w - n.length - 2)); if(st) this.say(w - st.length - 1, -1, ' ' + st, .95, T.blood);
+  }
+  ticks(dt, hz){ this.acc = Math.min(this.acc + dt*hz, hz*.1 + 1); const n = Math.floor(this.acc); this.acc -= n; return n; }
+  done(){ if(!focus && now - touched > 2 && Math.random() < .6){ const q = this.at, a = toward({x:(q.x + q.w/2)*tw, y:(q.y + q.h/2)*th}); gx.to = a.x; gy.to = a.y; nextLook = now + .9; } }
+}
+
+// Conway's Game of Life on a torus, eight cells to a character
+class Life extends Program {
+  size(){
+    const W = this.w*2, H = this.h*4; if(W === this.W && H === this.H) return;
+    const g = new Uint8Array(W*H), o = this.g; for(let y = 0; y < H; y++) for(let x = 0; x < W; x++) g[y*W + x] = o && x < this.W && y < this.H ? o[y*this.W + x] : Math.random() < .28;
+    Object.assign(this, {W, H, g, n:new Uint8Array(W*H), gen:this.gen || 0, still:0});
+  }
+  run(dt){
+    this.size(); const {W, H} = this;
+    for(let k = this.ticks(dt, 14); k-- > 0;){
+      const {g, n} = this; let pop = 0;
+      for(let y = 0; y < H; y++){
+        const u = (y + H - 1)%H*W, c = y*W, d = (y + 1)%H*W;
+        for(let x = 0; x < W; x++){ const l = (x + W - 1)%W, r = (x + 1)%W, s = g[u + l] + g[u + x] + g[u + r] + g[c + l] + g[c + r] + g[d + l] + g[d + x] + g[d + r]; pop += n[c + x] = s === 3 || (s === 2 && g[c + x]) ? 1 : 0; }
+      }
+      this.g = n; this.n = g; this.gen++; this.ops += W*H;
+      this.still = Math.abs(pop - this.pop) < 3 ? this.still + 1 : 0; this.pop = pop;
+      if(this.still > 60 || pop < W*H*.015){ this.blob(rand(0, W), rand(0, H), 9); this.still = 0; this.done(); }
+    }
+    this.stat = `gen ${this.gen}`;
+  }
+  blob(x, y, r){ for(let j = -r; j <= r; j++) for(let i = -r; i <= r; i++) if(i*i + j*j <= r*r && Math.random() < .5) this.g[((y + j | 0) + this.H*2)%this.H*this.W + ((x + i | 0) + this.W*2)%this.W] = 1; }
+  touch(x, y){ this.blob(x*2, y*4, 4); }
+  draw(){
+    const {W, g} = this; for(let y = 0; y < this.h; y++) for(let x = 0; x < this.w; x++){
+      let m = 0, c = 0; for(let b = 0; b < 8; b++) if(g[(y*4 + (b >> 1))*W + x*2 + (b & 1)]){ m |= 1 << b; c++; }
+      if(m) this.put(x, y, m, .55 + c*.09, (c > 4 ? T.bone : T.skin) | T.dots);
+    }
+  }
+}
+
+// Four sorting algorithms as generators: every yield is one comparison you can watch
+const SORTS = {
+  *quick(a, lo = 0, hi = a.length - 1){ if(lo >= hi) return; const p = a[(lo + hi) >> 1]; let i = lo, j = hi; while(i <= j){ while(a[i] < p){ yield [i, hi]; i++; } while(a[j] > p){ yield [lo, j]; j--; } if(i <= j){ [a[i], a[j]] = [a[j], a[i]]; yield [i, j]; i++; j--; } } yield* SORTS.quick(a, lo, j); yield* SORTS.quick(a, i, hi); },
+  *heap(a){ const n = a.length, sift = function*(i, m){ for(;;){ let c = 2*i + 1; if(c >= m) return; if(c + 1 < m && a[c + 1] > a[c]) c++; yield [i, c]; if(a[i] >= a[c]) return; [a[i], a[c]] = [a[c], a[i]]; i = c; } }; for(let i = n >> 1; i--;) yield* sift(i, n); for(let m = n - 1; m > 0; m--){ [a[0], a[m]] = [a[m], a[0]]; yield* sift(0, m); } },
+  *merge(a, lo = 0, hi = a.length){ if(hi - lo < 2) return; const m = (lo + hi) >> 1; yield* SORTS.merge(a, lo, m); yield* SORTS.merge(a, m, hi); let i = lo, j = m; while(i < j && j < hi){ yield [i, j]; if(a[i] <= a[j]) i++; else { a.splice(i, 0, a.splice(j, 1)[0]); i++; j++; } } },
+  *shell(a){ for(let g = a.length >> 1; g; g >>= 1) for(let i = g; i < a.length; i++) for(let j = i; j >= g; j -= g){ yield [j - g, j]; if(a[j - g] <= a[j]) break; [a[j - g], a[j]] = [a[j], a[j - g]]; } }
+};
+class Sort extends Program {
+  deal(){ const n = this.w, k = Object.keys(SORTS); this.n = n; this.v = Array.from({length:n}, (_, i) => (i + 1)/n); for(let i = n; i-- > 1;){ const j = Math.random()*(i + 1) | 0; [this.v[i], this.v[j]] = [this.v[j], this.v[i]]; } this.algo = k[this.turn = ((this.turn ?? -1) + 1)%k.length]; this.it = SORTS[this.algo](this.v); this.cmp = 0; this.rest = 0; this.hot = []; }
+  run(dt){
+    if(this.n !== this.w) this.deal();
+    if(this.rest){ if((this.rest -= dt) <= 0) this.deal(); }
+    else for(let k = this.ticks(dt, this.n*1.5); k-- > 0;){
+      const s = this.it.next(); if(s.done){ if(this.v.some((x, i, a) => i && a[i - 1] > x)){ this.it = SORTS[this.algo](this.v); continue; } this.hot = []; this.rest = 1.6; this.done(); break; }
+      this.hot = s.value; this.cmp++; this.ops++;
+    }
+    this.stat = this.rest ? `${this.algo} ${this.cmp} ok` : `${this.algo} ${this.cmp}`;
+    if(beep){ const on = focus === this && !this.rest && this.hot.length; beepG.gain.setTargetAtTime(on ? .035 : 0, ac.currentTime, .01); if(on) beep.frequency.setTargetAtTime(110 + 770*this.v[this.hot[1]], ac.currentTime, .004); }
+  }
+  touch(x){ x = clamp(x | 0, 0, this.n - 1); this.v[x] = Math.random(); this.rest = 0; }
+  draw(){
+    const H = this.h; this.v.forEach((v, x) => { const hot = this.hot.includes(x), f = v*H*8; for(let y = 0; y < H; y++){ const e = clamp(Math.round(f - (H - 1 - y)*8), 0, 8); if(e) this.put(x, y, e, hot ? 1 : .45 + v*.4, (hot ? T.white : this.rest ? T.blood : T.skin) | T.bar); } });
+  }
+}
+
+// A* over a field of rocks, one node at a time, then a new field
+class Path extends Program {
+  deal(keep){
+    const W = this.w, H = this.h; if(!keep){ this.rock = Uint8Array.from({length:W*H}, () => Math.random() < (H < 12 ? .21 : .27)); }
+    this.W = W; this.H = H; this.s = (H >> 1)*W; this.t = (H >> 1)*W + W - 1; this.rock[this.s] = this.rock[this.t] = 0;
+    this.g = new Float32Array(W*H).fill(1e9); this.from = new Int32Array(W*H).fill(-1); this.shut = new Uint8Array(W*H); this.open_ = [this.s]; this.g[this.s] = 0; this.way = null; this.rest = 0; this.seen = 0;
+  }
+  far(i){ return Math.abs(i%this.W - this.t%this.W) + Math.abs((i/this.W | 0) - (this.t/this.W | 0)); }
+  run(dt){
+    if(this.W !== this.w || this.H !== this.h) this.deal();
+    if(this.rest){ if((this.rest -= dt) <= 0) this.deal(); return; }
+    const {W, H, g} = this;
+    for(let k = this.ticks(dt, 18 + W*H*.13); k-- > 0;){
+      let b = 0; for(let i = 1; i < this.open_.length; i++){ const f = g[this.open_[i]] + this.far(this.open_[i])*1.001, fb = g[this.open_[b]] + this.far(this.open_[b])*1.001; if(f < fb) b = i; }
+      const n = this.open_.splice(b, 1)[0]; if(n === undefined){ this.stat = 'no way through'; this.rest = 1; return; }
+      if(this.shut[n]) continue; this.shut[n] = 1; this.seen++; this.ops++;
+      if(n === this.t){ this.way = []; for(let i = n; i >= 0; i = this.from[i]) this.way.push(i); this.stat = `${this.way.length} steps`; this.rest = 1.8; this.done(); return; }
+      const x = n%W, y = n/W | 0; for(const [i, j] of [[1,0],[-1,0],[0,1],[0,-1]]){ const X = x + i, Y = y + j, m = Y*W + X; if(X < 0 || Y < 0 || X >= W || Y >= H || this.rock[m] || this.shut[m]) continue; if(g[n] + 1 < g[m]){ g[m] = g[n] + 1; this.from[m] = n; this.open_.push(m); } }
+      this.stat = `A* ${this.seen}`;
+    }
+  }
+  touch(x, y){ x |= 0; y |= 0; if(x < 0 || y < 0 || x >= this.W || y >= this.H) return; for(let j = 0; j < 2; j++) if(y + j < this.H) this.rock[(y + j)*this.W + x] = 1; this.deal(true); }
+  draw(){
+    const {W, H} = this; if(W !== this.w || H !== this.h) return;
+    for(let i = 0; i < W*H; i++){ const x = i%W, y = i/W | 0; if(this.rock[i]) this.put(x, y, 35, .42, T.skin); else if(this.shut[i]) this.put(x, y, 46, .85, T.blood); }
+    for(const i of this.open_) if(!this.shut[i]) this.put(i%W, i/W | 0, 43, 1, T.blood);
+    if(this.way) for(const i of this.way) this.put(i%W, i/W | 0, 42, 1, T.white);
+    this.put(this.s%W, this.s/W | 0, 65, 1, T.bone | T.inv); this.put(this.t%W, this.t/W | 0, 66, 1, T.bone | T.inv);
+  }
+}
+
+// A small neural net, trained in the page, guessing where a point will be 0.2 s from now.
+// Left alone it practises on a dot of its own. Touch the screen and it studies your finger instead
+class Net extends Program {
+  constructor(n){ super(n); this.I = 10; this.N = 12; const r = (k, s) => Float32Array.from({length:k}, () => rand(-s, s)); this.a1 = r(this.N*(this.I + 1), .5); this.a2 = r(2*(this.N + 1), .3); this.past = []; this.book = []; this.queue = []; this.err = this.base = .05; this.curve = []; this.guess = [0, 0]; this.n = 0; this.t = 0; }
+  think(x){ const {I, N, a1, a2} = this, h = new Float32Array(N), o = [0, 0]; for(let j = 0; j < N; j++){ let s = a1[j*(I + 1) + I]; for(let i = 0; i < I; i++) s += a1[j*(I + 1) + i]*x[i]; h[j] = Math.tanh(s); } for(let k = 0; k < 2; k++){ let s = a2[k*(N + 1) + N]; for(let j = 0; j < N; j++) s += a2[k*(N + 1) + j]*h[j]; o[k] = s; } return {h, o}; }
+  learn({x, y}, rate){
+    const {I, N, a1, a2} = this, {h, o} = this.think(x), e = [clamp(o[0] - y[0], -2, 2), clamp(o[1] - y[1], -2, 2)];
+    for(let j = 0; j < N; j++){ const d = (e[0]*a2[j] + e[1]*a2[N + 1 + j])*(1 - h[j]*h[j])*rate; for(let i = 0; i < I; i++) a1[j*(I + 1) + i] -= d*x[i]; a1[j*(I + 1) + I] -= d; }
+    for(let k = 0; k < 2; k++){ for(let j = 0; j < N; j++) a2[k*(N + 1) + j] -= rate*e[k]*h[j]; a2[k*(N + 1) + N] -= rate*e[k]; }
+    this.ops += a1.length + a2.length; this.n++;
+  }
+  get skill(){ return clamp(1 - this.err/Math.max(this.base, 1e-4), -1, 1); }
+  run(dt){
+    this.t += dt; const S = 6;
+    if(this.t >= .05){
+      this.t = Math.min(this.t - .05, .05); const mine = fingers.size > 0, p = mine ? aim : {x:.34*Math.sin(now*1.31) + .2*Math.sin(now*2.93), y:.2*Math.sin(now*1.87 + 1) + .12*Math.cos(now*3.37)}, h = this.past;
+      if(mine !== this.mine){ this.mine = mine; h.length = this.queue.length = 0; this.guess = [0, 0]; }
+      this.spot = p; (this.trail ||= []).push([p.x, p.y]); if(this.trail.length > 46) this.trail.shift();
+      h.push([p.x, p.y]); if(h.length > 6) h.shift();
+      for(const q of this.queue) q.left--;
+      if(this.queue[0] && this.queue[0].left <= 0){                         // the future arrived: score the old guess, then learn from it
+        const q = this.queue.shift(), y = [(p.x - q.at[0])*S, (p.y - q.at[1])*S]; this.err += .02*(Math.hypot(q.o[0] - y[0], q.o[1] - y[1])/S - this.err); this.base += .02*(Math.hypot(...y)/S - this.base);
+        this.book.push({x:q.x, y}); if(this.book.length > 400) this.book.shift();
+      }
+      if(h.length === 6){ const n = h[5], x = []; for(let i = 0; i < 5; i++) x.push((h[i + 1][0] - h[i][0])*S*2, (h[i + 1][1] - h[i][1])*S*2); const {o} = this.think(x); this.guess = [o[0]/S, o[1]/S]; this.queue.push({x, o, at:n, left:4}); }
+    }
+    if(this.book.length > 8) for(let i = 0; i < 6; i++) this.learn(this.book[Math.random()*this.book.length | 0], .03);
+    if((this.c = (this.c || 0) + dt) > .25){ this.c = 0; this.curve.push(this.skill); if(this.curve.length > 240) this.curve.shift(); }
+    this.stat = `${kilo(this.n)} lessons`;
+  }
+  draw(){
+    const W = this.w, H = this.h, big = H > 16, g = Math.max(2, big ? Math.round(H*.34) : H - 1), X = x => (x/.62 + 1)/2*(W - 1), Y = y => (1 - y/.38)/2*(g - 1), m = new Uint8Array(W*g);
+    const dot = (x, y) => { x = Math.round(x*2); y = Math.round(y*4); if(x >= 0 && y >= 0 && x < W*2 && y < g*4) m[(y >> 2)*W + (x >> 1)] |= 1 << ((y & 3)*2 + (x & 1)); };
+    (this.trail || []).forEach(([x, y], i, t) => { if(!i) return; const [u, v] = t[i - 1]; if(Math.hypot(x - u, y - v) < .3) for(let k = 0; k < 1; k += .25) dot(X(u + (x - u)*k), Y(v + (y - v)*k)); });
+    m.forEach((v, i) => v && this.put(i%W, i/W | 0, v, .75, T.skin | T.dots));
+    if(this.spot){ const {x, y} = this.spot, [u, v] = this.guess; for(let k = .2; k < 1; k += .2) this.put(Math.round(X(x + u*k)), Math.round(Y(y + v*k)), 46, 1, T.blood); this.put(Math.round(X(x)), Math.round(Y(y)), 64, 1, T.bone); this.put(Math.round(X(x + u)), Math.round(Y(y + v)), 43, 1, T.blood | T.inv); }
+    const pct = Math.max(0, this.skill*100).toFixed(0); this.say(0, g, `${pct}% closer than no guess`.slice(0, W), .95, T.bone);
+    if(big){
+      this.say(0, g + 1, `@ is ${this.mine ? 'your finger' : 'its practice dot'}, + is where it expects it next`.slice(0, W), .8, T.skin);
+      const y0 = g + 3, q = Math.max(3, Math.round(H*.18)), c = this.curve.slice(-W); this.say(0, y0 - 1 + q + 1, 'above: getting better. below: its weights, changing'.slice(0, W), .8, T.skin);
+      c.forEach((v, x) => { const f = clamp(v, .01, 1)*q*8; for(let y = 0; y < q; y++){ const e = clamp(Math.round(f - (q - 1 - y)*8), 0, 8); if(e) this.put(x, y0 + y, e, .8, T.blood | T.bar); } });
+      const y1 = y0 + q + 1, cw = Math.max(1, Math.floor(W/(this.I + 1)));
+      for(let j = 0; j < this.N && y1 + j < H; j++) for(let i = 0; i <= this.I; i++){ const v = this.a1[j*(this.I + 1) + i], e = Math.min(.999, Math.abs(v)/1.2); for(let k = 0; k < cw - (cw > 2); k++) this.put(i*cw + k, y1 + j, '.:-=+*o#%@'.charCodeAt(e*10 | 0), .45 + e*.55, v < 0 ? T.blood : T.bone); }
+    }
+  }
+}
+
+// The classic donut: a torus lit point by point and depth-sorted into characters
+class Donut extends Program {
+  constructor(n){ super(n); this.p = 1; this.q = .4; this.vp = 1.1; this.vq = .55; }
+  run(dt){ this.p += this.vp*dt; this.q += this.vq*dt; const e = Math.exp(-dt*1.2); this.vp = 1.1 + (this.vp - 1.1)*e; this.vq = .55 + (this.vq - .55)*e; this.stat = `${kilo(this.rate)} points/s`; }
+  touch(x, y, dx, dy){ this.p += dy*.16; this.q -= dx*.07; if(dx || dy){ this.vp = clamp(dy*8, -9, 9); this.vq = clamp(-dx*4, -9, 9); } }
+  draw(){
+    const W = this.w, H = this.h, S = Math.min(H*1.02, W/1.72*.98), z = new Float32Array(W*H), cp = Math.cos(this.p), sp = Math.sin(this.p), cq = Math.cos(this.q), sq = Math.sin(this.q), nt = clamp(S*3 | 0, 24, 90), nf = clamp(S*9 | 0, 70, 280), cx = H > 14 ? W/2 : W*.62;
+    for(let i = 0; i < nt; i++){ const t = i/nt*6.2832, ct = Math.cos(t), st = Math.sin(t), R = 2 + ct;
+      for(let j = 0; j < nf; j++){ const f = j/nf*6.2832, cf = Math.cos(f), sf = Math.sin(f), x1 = R*cf, y1 = R*sf, y2 = y1*cp - st*sp, z2 = y1*sp + st*cp, x3 = x1*cq - y2*sq, y3 = x1*sq + y2*cq, d = 1/(z2 + 7), X = cx + x3*d*S*1.72*1.02 | 0, Y = H/2 - y3*d*S*1.02 | 0;
+        if(X < 0 || Y < 0 || X >= W || Y >= H || d <= z[Y*W + X]) continue; z[Y*W + X] = d;
+        const ny = ct*sf*cp - st*sp, nz = ct*sf*sp + st*cp, nx = ct*cf*cq - ny*sq, my = ct*cf*sq + ny*cq, L = clamp((my*.6 - nz*.75 - nx*.3)*.95, 0, .999); this.put(X, Y, '.,-~:;=!*#$@'.charCodeAt(L*12 | 0), .38 + L*.7, L > .72 ? T.bone : L > .3 ? T.skin : T.blood);
+      } }
+    this.ops += nt*nf; if(H <= 14){ this.say(0, 0, `x ${(this.p%6.283).toFixed(2)}`, .6, T.skin); this.say(0, 1, `y ${(this.q%6.283).toFixed(2)}`, .6, T.skin); }
+  }
+}
+
+// The code that is running, with the values it is producing right now
+class Trace extends Program {
+  start(){
+    const L = this.L = $('src').textContent.split('\n'), f = (x, n = 3) => (x < 0 ? '' : ' ') + x.toFixed(n), W = this.W = new Map();
+    for(const [k, v] of [
+      ['gx.step(dt); gy.step(dt);', () => f(gx.x, 2) + f(gy.x, 2)], ['const speed = Math.hypot', () => f(Math.hypot(gx.v, gy.v), 2)], ['pupil.to = .262', () => f(pupil.x)], ['const shut = blinkT', () => f(blinkT < .32 ? 1 : 0, 0)],
+      ['tear = Math.max(tear*Math.exp', () => f(tear)], ['const cols = Math.ceil(W/cw)', () => ` ${grid[0]}x${grid[1]}`], ['this.g = n; this.n = g; this.gen++', () => ' ' + programs.life.gen], ['this.hot = s.value; this.cmp++', () => ' ' + programs.sort.cmp], ['this.shut[n] = 1; this.seen++', () => ' ' + programs.path.seen],
+      ['this.ops += a1.length', () => ' ' + kilo(programs.net.n)], ['this.err += .02*', () => f(programs.net.err)], ['this.p += this.vp*dt', () => f(programs.donut.p, 2)]]){
+      const i = L.findIndex(l => l.includes(k)); if(i >= 0) W.set(i, v);
+    }
+    this.keys = [...W.keys()].sort((a, b) => a - b); this.i = 0; this.pos = this.keys[0]; this.hold = 0; this.beat = 0;
+  }
+  run(dt){ if(!this.L) this.start(); this.beat += dt; this.hold -= dt; if(this.beat > .5 && this.hold <= 0){ this.beat = 0; this.i = (this.i + 1)%this.keys.length; this.pos = this.keys[this.i]; } this.ops += this.W.size; this.stat = now < 2.4 ? 'starting' : `line ${Math.round(this.pos) + 1} of ${this.L.length}`; }
+  touch(x, y, dx, dy){ this.pos = clamp(this.pos - dy, 0, this.L.length - 1); this.hold = 3; }
+  draw(){
+    const w = this.w, h = this.h; if(now < 2.4){ log.slice(-h).forEach((t, i) => { if(now > .3 + i*.45) this.say(0, i, '> ' + t, 1, i ? T.skin : T.bone); }); return; }
+    const c = Math.round(this.pos), top = clamp(c - (h >> 1), 0, Math.max(0, this.L.length - h));
+    for(let y = 0; y < h; y++){
+      const n = top + y, l = this.L[n]; if(l === undefined) break; const v = this.W.get(n), on = n === c, val = v ? v() : '', room = w - 5 - (v ? 13 : 0);
+      this.say(0, y, String(n + 1).padStart(4), .4, T.blood); const text = l.replace(/^ +/, m => ' '.repeat(Math.min(m.length, w < 40 ? 0 : 4))).padEnd(on ? room : 0).slice(0, room), note = l.trim().startsWith('//');
+      this.say(5, y, text, on ? .95 : .8, on ? T.bone | T.inv : note ? T.blood : T.skin); if(v) this.say(w - 12, y, val.padEnd(12).slice(0, 12), 1, on ? T.white : T.blood);
+    }
+  }
+}
+
+// What each program is really getting through, per second
+class Jobs extends Program {
+  run(dt){ this.t = (this.t || 0) + dt; this.fps = (this.fps || 60) + (1/Math.max(slow, .004) - (this.fps || 60))*.05; this.ops++; (this.line ||= []).push(pupil.x + beat*.03); if(this.line.length > 400) this.line.shift(); if(this.t > .5){ for(const p of list){ p.rate += (p.ops/this.t - p.rate)*.4; p.ops = 0; } this.eye = eyeOps/this.t; eyeOps = 0; this.t = 0; } this.stat = `${this.fps.toFixed(0)} fps`; }
+  draw(){
+    const rows = [['eye', this.eye || 0], ...list.filter(p => p !== this).map(p => [p.name, p.rate])].sort((a, b) => b[1] - a[1]), w = this.w, big = this.h > 16;
+    rows.slice(0, this.h).forEach(([n, v], i) => { const y = big ? i*2 : i, b = w - 13; this.say(0, y, n.padEnd(6), .95, i ? T.skin : T.bone); this.say(6, y, kilo(v).padStart(5), .9, T.bone); const k = clamp(Math.log10(v + 1)/7.5, 0, 1)*b; for(let x = 0; x < b; x++) this.put(12 + x, y, x < k ? 124 : 46, x < k ? .95 : .25, T.blood); });
+    if(big) [`grid        ${grid[0]} x ${grid[1]} characters`, `resolution  ${cv.width} x ${cv.height}`, `own source  ${len} characters`, `awake for   ${now.toFixed(1)} s`, 'bars are work per second, log scale', '', 'size of the pupil, with its pulse'].forEach((t, i) => this.say(0, rows.length*2 + 1 + i, t.slice(0, w), .85, i === 6 ? T.bone : T.skin));
+    if(big){ const y0 = rows.length*2 + 9, q = this.h - y0, m = new Uint8Array(w*Math.max(q, 0)); if(q < 2) return; let last; this.line.slice(-w*2).forEach((v, x) => { const y = clamp(Math.round((.31 - v)/.10*(q*4 - 1)), 0, q*4 - 1), a = Math.min(y, last ?? y), b = Math.max(y, last ?? y); for(let k = a; k <= b; k++) m[(k >> 2)*w + (x >> 1)] |= 1 << ((k & 3)*2 + (x & 1)); last = y; }); m.forEach((v, i) => v && this.put(i%w, y0 + (i/w | 0), v, 1, T.blood | T.dots)); }
+  }
+}
+let eyeOps = 0;
+const programs = {trace:new Trace('trace'), donut:new Donut('donut'), jobs:new Jobs('jobs'), life:new Life('life'), sort:new Sort('sort'), path:new Path('path'), net:new Net('net')}, list = Object.values(programs);
+
+function machine(dt, z){
+  term.fill(0);
+  list.forEach((p, i) => {
+    const to = focus === p ? p.open : p.home, e = 1 - Math.exp(-dt*11); for(const k of ['x', 'y', 'w', 'h']){ p.at[k] += (to[k] - p.at[k])*e; if(Math.abs(to[k] - p.at[k]) < .3) p.at[k] = to[k]; }
+    p.a += ((now > .25 + i*.13 && (!focus || focus === p) ? 1 : 0) - p.a)*(1 - Math.exp(-dt*12)); if(p.a > .99) p.a = 1;
+  });
+  for(const p of [...list].sort((a, b) => (a === focus) - (b === focus))){ p.run(dt); if(p.a > .02){ p.frame(); p.draw(); } else if(p === programs.donut) p.draw(); }
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, termTex);
+  if(termSize !== term.length){ gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, tcols, trows, 0, gl.RGBA, gl.UNSIGNED_BYTE, term); termSize = term.length; } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tcols, trows, gl.RGBA, gl.UNSIGNED_BYTE, term);
 }
 
 function frame(ms){
@@ -382,10 +664,12 @@ function frame(ms){
   if(slow > .045 && quality > .6 && now > 2){ quality *= .82; slow = .016; resize(); }
 
   const W = cv.width, H = cv.height, portrait = clamp((H/W - .8)/.9, 0, 1), tall = 1 + .42*portrait;
-  unit = Math.min(W/2/(.86 + .3*(1 - portrait)), H/2/.92);
-  K = 1.08*Math.hypot(W, H)/2/unit;
+  ex.step(dt); ey.step(dt); eu.step(dt); unit = eu.x*dpr; const sx = ex.x*dpr - W/2, sy = H/2 - ey.x*dpr;
+  K = 1.08*(Math.hypot(W, H)/2 + Math.hypot(sx, sy))/unit;
 
-  wander(); gx.step(dt); gy.step(dt);
+  wander();
+  if(fingers.size === 1){ const n = programs.net, t = clamp(n.skill*1.4, 0, .8); gx.to = clamp(aim.x + n.guess[0]*t, -.6, .6); gy.to = clamp(aim.y + n.guess[1]*t, -.36, .36); }  // the net lets the eye get there first
+  gx.step(dt); gy.step(dt);
   if(!pinch) depth.step(dt);
   const speed = Math.hypot(gx.v, gy.v), rush = Math.abs(depth.v);
   beatT += dt; if(beatT > 1.05 - Math.min(rush, 1)*.4){ beatT = 0; beat = 1; thump(.55, 62); } beat *= Math.exp(-dt*5);
@@ -395,7 +679,7 @@ function frame(ms){
   // blinking
   if(now > blinkAt && !cross){ blinkT = 0; blinkAt = now + rand(2.5, 7); }
   blinkT += dt; const shut = blinkT < .08 ? blinkT/.08 : blinkT < .12 ? 1 : clamp(1 - (blinkT - .12)/.2, 0, 1);
-  lid = Math.min(1, lid + dt*1.8); const open = (1 - (1 - lid)**3)*(1 - shut*shut*(3 - 2*shut));
+  if(now > .9) lid = Math.min(1, lid + dt*1.8); const open = (1 - (1 - lid)**3)*(1 - shut*shut*(3 - 2*shut));
 
   // tearing: fast eyes rip the picture, and now and then it slips by itself
   if(now > nextTear){ nextTear = now + rand(4, 9); tear = Math.max(tear, rand(.25, .6)); }
@@ -403,7 +687,8 @@ function frame(ms){
   if(ac && hiss){ hiss.gain.setTargetAtTime(tear > .12 ? tear*.10 : 0, ac.currentTime, .02); tone.frequency.setTargetAtTime(150 + rush*700 + speed*40, ac.currentTime, .08); }
 
   const level = Math.floor(depth.x + 1e-4), z = clamp(depth.x - level, 0, 1), here = Math.round(depth.x);
-  if(here !== shown){ shown = here; $('depth').textContent = here ? `Depth ${here}` : 'Crimson eye'; }
+  if(here !== shown){ shown = here; title(); }
+  machine(dt, z); const D = DYE[((here%6) + 6)%6];
 
   // the grid: small enough to be a picture, or large enough to read
   glyph.step(dt); const g = clamp(glyph.x, 0, 1.1), cw = Math.max(3.1*dpr, 6)*(1 - g) + Math.max(7.6*dpr, 9)*g, ch = cw*1.72;
@@ -414,15 +699,17 @@ function frame(ms){
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, scene, 0);
   }
   let u = A.u; gl.useProgram(A.p); gl.viewport(0, 0, cols, rows);
-  gl.uniform2f(u.res, W, H); gl.uniform2f(u.cell, cw, ch); gl.uniform4f(u.gaze, gx.x - gx.v*.009, gy.x - gy.v*.009, gx.x, gy.x);  // a 9 ms shutter
+  gl.uniform2f(u.res, W, H); gl.uniform2f(u.shift, sx, sy); gl.uniform2f(u.cell, cw, ch); gl.uniform4f(u.gaze, gx.x - gx.v*.009, gy.x - gy.v*.009, gx.x, gy.x);  // a 9 ms shutter
   gl.uniform1f(u.pulse, beat);
   gl.uniform1f(u.unit, unit); gl.uniform1f(u.zoom, (rp/K)**z); gl.uniform1f(u.z, z); gl.uniform1f(u.k, K); gl.uniform1f(u.rp, rp);
   gl.uniform1f(u.lid, open); gl.uniform1f(u.tall, tall); gl.uniform1i(u.level, level);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.generateMipmap(gl.TEXTURE_2D);
+  eyeOps += cols*rows*5;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.activeTexture(gl.TEXTURE0); gl.generateMipmap(gl.TEXTURE_2D);
   u = B.u; gl.useProgram(B.p); gl.viewport(0, 0, W, H);
-  gl.uniform1i(u.scene, 0); gl.uniform1i(u.atlas, 1); gl.uniform1i(u.text, 2); gl.uniform2f(u.res, W, H); gl.uniform2f(u.cell, cw, ch);
+  gl.uniform1i(u.scene, 0); gl.uniform1i(u.atlas, 1); gl.uniform1i(u.text, 2); gl.uniform1i(u.term, 3); gl.uniform2f(u.tcell, tw*dpr, th*dpr); gl.uniform2i(u.tgrid, tcols, trows); gl.uniform3fv(u['dye[0]'], [...D.flat(), 1, .97, .93]);
+  gl.uniform1f(u.veil, clamp(1.05 - 5*z*(1 - z), 0, 1.05)*clamp(1.05 - g*1.4, 0, 1.05)); gl.uniform2f(u.res, W, H); gl.uniform2f(u.cell, cw, ch);
   gl.uniform2i(u.grid, cols, rows); gl.uniform1i(u.length_, len); gl.uniform1f(u.tear, tear); gl.uniform1f(u.time, now%1000); gl.uniform1f(u.mode, clamp(g, 0, 1));
   gl.uniform3f(u.cross_, cross ? cross.x*dpr : 0, cross ? cross.y*dpr : 0, cross ? 9*dpr : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -433,6 +720,7 @@ else {
   addEventListener('resize', resize); resize(); setup();
   cv.addEventListener('webglcontextlost', e => e.preventDefault());
   cv.addEventListener('webglcontextrestored', setup);
+  hintT = setTimeout(() => $('hint').className = 'off', 6500);
   requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
 }
 }
